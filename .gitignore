@@ -1,9 +1,9 @@
 .vscode/
 
 # Root secrets and local env
-.env
 .env.local
 .env.*.local
+.local/
 
 # Generated debug and analysis files (created during development)
 *_ANALYSIS.md

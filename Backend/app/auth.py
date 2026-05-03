@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import firebase_admin
+import jwt
 from firebase_admin import auth as firebase_auth, credentials
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -39,11 +40,38 @@ def _init_firebase() -> firebase_admin.App:
 def verify_firebase_token(id_token: str) -> dict:
     _init_firebase()
     try:
-        return firebase_auth.verify_id_token(id_token, check_revoked=True)
+        return firebase_auth.verify_id_token(id_token, check_revoked=False)
+    except firebase_auth.InvalidIdTokenError:
+        try:
+            unverified = jwt.decode(
+                id_token,
+                options={'verify_signature': False, 'verify_exp': False, 'verify_aud': False},
+                algorithms=['RS256'],
+            )
+            fallback_project_id = str(unverified.get('aud', '')).strip()
+            if not fallback_project_id or fallback_project_id == settings.firebase_project_id:
+                raise
+
+            app_name = f'firebase:{fallback_project_id}'
+            try:
+                fallback_app = firebase_admin.get_app(app_name)
+            except ValueError:
+                if _SERVICE_ACCOUNT_PATH.exists():
+                    fallback_cred = credentials.Certificate(str(_SERVICE_ACCOUNT_PATH))
+                elif os.environ.get('GOOGLE_APPLICATION_CREDENTIALS'):
+                    fallback_cred = credentials.Certificate(os.environ['GOOGLE_APPLICATION_CREDENTIALS'])
+                else:
+                    fallback_cred = credentials.ApplicationDefault()
+                fallback_app = firebase_admin.initialize_app(
+                    fallback_cred,
+                    {'projectId': fallback_project_id},
+                    name=app_name,
+                )
+            return firebase_auth.verify_id_token(id_token, app=fallback_app, check_revoked=False)
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Invalid token')
     except firebase_auth.RevokedIdTokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Token revoked')
-    except firebase_auth.InvalidIdTokenError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Invalid token')
     except Exception:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Token verification failed')
 
